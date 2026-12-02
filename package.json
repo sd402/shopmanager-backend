@@ -1,0 +1,10 @@
+{
+  "name": "shopmanager-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "firebase-admin": "^13.5.0",
+    "razorpay": "^2.9.6"
+  }
+}
