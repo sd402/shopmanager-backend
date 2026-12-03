@@ -89,6 +89,7 @@ export default async function handler(req, res) {
 
   } catch (error) {
     console.error("Create order error:", error);
+    console.error("ERROR DETAILS:", error.stack);
 
     return res.status(500).json({
       success: false,
