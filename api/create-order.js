@@ -3,30 +3,57 @@ import Razorpay from "razorpay";
 import { initializeApp, getApps, cert } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 
-if (!getApps().length) {
-  initializeApp({
-    credential: cert({
-      projectId: process.env.FIREBASE_PROJECT_ID,
-      clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-      privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n")
-    })
-  });
-}
+const allowedOrigin = "https://billbiss.gt.tc";
 
 const plans = {
   Premium: 4900,
   Business: 9900
 };
 
-export default async function handler(req, res) {
-  const origin = process.env.WEBSITE_ORIGIN;
-
-  res.setHeader("Access-Control-Allow-Origin", origin || "");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+function setCors(req, res) {
   res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization"
+  );
 
+  if (req.headers.origin === allowedOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+  }
+}
+
+function getFirebaseApp() {
+  if (getApps().length) return getApps()[0];
+
+  const privateKey =
+    process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
+
+  if (
+    !process.env.FIREBASE_PROJECT_ID ||
+    !process.env.FIREBASE_CLIENT_EMAIL ||
+    !privateKey
+  ) {
+    throw new Error("Firebase configuration missing");
+  }
+
+  return initializeApp({
+    credential: cert({
+      projectId: process.env.FIREBASE_PROJECT_ID,
+      clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+      privateKey
+    })
+  });
+}
+
+export default async function handler(req, res) {
+  setCors(req, res);
+
+  // Preflight must finish before Firebase initialization
   if (req.method === "OPTIONS") {
+    if (req.headers.origin !== allowedOrigin) {
+      return res.status(403).end();
+    }
     return res.status(204).end();
   }
 
@@ -37,15 +64,17 @@ export default async function handler(req, res) {
     });
   }
 
-  try {
-    if (!origin || req.headers.origin !== origin) {
-      return res.status(403).json({
-        success: false,
-        message: "Website not allowed"
-      });
-    }
+  if (req.headers.origin !== allowedOrigin) {
+    return res.status(403).json({
+      success: false,
+      message: "Website not allowed"
+    });
+  }
 
-    const token = req.headers.authorization?.replace("Bearer ", "");
+  try {
+    const token = req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.slice(7)
+      : "";
 
     if (!token) {
       return res.status(401).json({
@@ -54,7 +83,16 @@ export default async function handler(req, res) {
       });
     }
 
-    const decoded = await getAuth().verifyIdToken(token);
+    if (
+      !process.env.RAZORPAY_KEY_ID ||
+      !process.env.RAZORPAY_KEY_SECRET
+    ) {
+      throw new Error("Razorpay configuration missing");
+    }
+
+    const firebaseApp = getFirebaseApp();
+    const decoded = await getAuth(firebaseApp).verifyIdToken(token);
+
     const plan = req.body?.plan;
 
     if (!plans[plan]) {
@@ -88,8 +126,7 @@ export default async function handler(req, res) {
     });
 
   } catch (error) {
-    console.error("Create order error:", error);
-    console.error("ERROR DETAILS:", error.stack);
+    console.error("Create order error:", error.stack || error);
 
     return res.status(500).json({
       success: false,
