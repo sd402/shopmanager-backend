@@ -115,7 +115,7 @@ export default async function handler(req, res) {
     const expectedAmount = plans[plan];
 
     if (
-      order.notes?.uid !== uid ||
+   order.notes?.userId !== uid ||
       !expectedAmount ||
       order.amount !== expectedAmount ||
       order.currency !== "INR" ||
