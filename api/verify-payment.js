@@ -1,3 +1,4 @@
+
 import crypto from "node:crypto";
 import { initializeApp, cert, getApps } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
@@ -10,7 +11,6 @@ function setCors(req, res) {
   if (req.headers.origin === allowedOrigin) {
     res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
   }
-
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -21,11 +21,9 @@ function getFirebaseApp() {
 
   const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
 
-  if (
-    !process.env.FIREBASE_PROJECT_ID ||
-    !process.env.FIREBASE_CLIENT_EMAIL ||
-    !privateKey
-  ) {
+  if (!process.env.FIREBASE_PROJECT_ID ||
+      !process.env.FIREBASE_CLIENT_EMAIL ||
+      !privateKey) {
     throw new Error("Firebase configuration missing");
   }
 
@@ -42,6 +40,9 @@ export default async function handler(req, res) {
   setCors(req, res);
 
   if (req.method === "OPTIONS") {
+    if (req.headers.origin !== allowedOrigin) {
+      return res.status(403).end();
+    }
     return res.status(204).end();
   }
 
@@ -88,6 +89,10 @@ export default async function handler(req, res) {
       .update(`${orderId}|${paymentId}`)
       .digest("hex");
 
+    if (!/^[a-f0-9]{64}$/i.test(signature)) {
+      return res.status(400).json({ error: "Invalid payment signature" });
+    }
+
     const expectedBuffer = Buffer.from(expectedSignature, "hex");
     const receivedBuffer = Buffer.from(signature, "hex");
 
@@ -103,8 +108,10 @@ export default async function handler(req, res) {
       key_secret: secret
     });
 
-    const order = await razorpay.orders.fetch(orderId);
-    const payment = await razorpay.payments.fetch(paymentId);
+    const [order, payment] = await Promise.all([
+      razorpay.orders.fetch(orderId),
+      razorpay.payments.fetch(paymentId)
+    ]);
 
     const plans = {
       Premium: 4900,
@@ -115,7 +122,7 @@ export default async function handler(req, res) {
     const expectedAmount = plans[plan];
 
     if (
-   order.notes?.userId !== uid ||
+      order.notes?.userId !== uid ||
       !expectedAmount ||
       order.amount !== expectedAmount ||
       order.currency !== "INR" ||
@@ -130,23 +137,37 @@ export default async function handler(req, res) {
     }
 
     const db = getFirestore(firebaseApp);
+
     const subscriptionRef = db
       .collection("users")
       .doc(uid)
       .collection("subscription")
       .doc("current");
 
+    // One permanent record per Razorpay payment ID.
+    const paymentRef = db
+      .collection("verifiedPayments")
+      .doc(paymentId);
+
     const currentPeriodEnd = Timestamp.fromDate(
       new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
     );
 
-    await db.runTransaction(async (transaction) => {
-      const existing = await transaction.get(subscriptionRef);
+    const result = await db.runTransaction(async transaction => {
+      const previousPayment = await transaction.get(paymentRef);
 
-      if (existing.exists && existing.data().paymentId === paymentId) {
-        return;
+      // A payment ID can never activate or renew a subscription twice.
+      if (previousPayment.exists) {
+        const previous = previousPayment.data();
+
+        if (previous.uid !== uid || previous.orderId !== orderId) {
+          throw new Error("Payment has already been used");
+        }
+
+        return { alreadyProcessed: true };
       }
 
+      // Replaces the previous plan and starts a fresh 30-day period.
       transaction.set(subscriptionRef, {
         plan,
         status: "active",
@@ -157,11 +178,24 @@ export default async function handler(req, res) {
         currentPeriodEnd,
         updatedAt: Timestamp.now()
       });
+
+      transaction.create(paymentRef, {
+        uid,
+        plan,
+        orderId,
+        paymentId,
+        amount: expectedAmount,
+        currency: "INR",
+        verifiedAt: Timestamp.now()
+      });
+
+      return { alreadyProcessed: false };
     });
 
     return res.status(200).json({
       success: true,
       plan,
+      alreadyProcessed: result.alreadyProcessed,
       message: "Subscription activated"
     });
 
